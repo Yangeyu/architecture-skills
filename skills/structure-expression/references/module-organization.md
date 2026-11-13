@@ -118,9 +118,54 @@ const builtins = [copy]
 纯定位问题可以只整理目录；职责分散时才需要收拢职责、依赖与入口。
 测试关注成员行为、共同规则与必要的跨边界流程，而不只是旧文件是否消失。
 
-## 5. 配置对象：连续阅读与明确覆盖
+## 5. 对象与配置：连续阅读，规则集中表达
 
-以下均为假设示例。穿插展开既打断字段阅读，也隐藏覆盖顺序：
+### 普通字段映射直接赋值
+
+以下示例中的消费者允许显式 `undefined`，字段按来源连续展示：
+
+```ts
+const message = {
+  role: "user",
+  content,
+  intent: input.intent,
+}
+```
+
+无需为可选字段逐项插入条件展开。标准 JSON 序列化会省略对象中值为 `undefined` 的属性；
+如果这已满足出口契约，就不再清理。直接使用 JS 对象时，属性存在但值为 `undefined` 与属性缺席仍有区别；
+启用 `exactOptionalPropertyTypes` 时，类型也需如实表达是否接受显式 `undefined`。
+
+### 需要省略字段时，在数据边界集中筛选
+
+另一种契约要求交给下游的普通对象不包含值为 `undefined` 的属性；多个字段共用此规则。
+本例假设项目已采用 es-toolkit，直接使用其 `omitBy` 表达筛选：
+
+```ts
+import { omitBy } from "es-toolkit"
+
+const payload = omitBy(
+  {
+    role: "user",
+    content,
+    intent: input.intent,
+    locale: input.locale,
+  },
+  value => value === undefined,
+)
+```
+
+对象负责呈现字段，谓词表达省略条件。直接使用工具，不再创建仅转发的 `cleanObject`。
+本例只做浅层筛选，保留 `null`、`false`、`0` 和空字符串；嵌套数据与清空语义由各自契约决定。
+过滤结果的类型也须满足消费者要求，不能用断言掩盖必填字段或值类型的不确定性。
+单个字段有独立业务条件时，可就地条件赋值，不必把业务判断改造成全对象清理。
+
+使用方式见 [es-toolkit omitBy](https://es-toolkit.dev/reference/object/omitBy.html)；
+实施时核对项目版本的签名与筛选行为。
+
+### 配置覆盖保留来源与优先级
+
+以下配置示例独立于前面的字段省略契约。穿插展开既打断字段阅读，也隐藏覆盖顺序：
 
 ```ts
 const config = {

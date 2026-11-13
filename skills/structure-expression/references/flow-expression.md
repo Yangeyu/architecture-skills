@@ -121,9 +121,12 @@ function createReport({
 
 以下独立场景由研究流程内部准备查询，不与上一节接收查询的 `research` 直接互换。
 只对网络检索设置超时、重试和缓存策略；合并后，证据不足则补充一次检索，记录最终证据数量。
-业务能力已绑定，logger 来自应用统一日志入口，导入路径仅为示意：
+本例假设项目已采用 es-toolkit，并已有下述 flow 能力。业务能力已绑定，logger 来自应用统一日志入口。
+项目 flow 组织阶段与策略，工具库完成通用数据操作；本地导入路径仅为示意：
 
 ```ts
+import { groupBy, uniqBy } from "es-toolkit"
+import { pipeline, parallel, branch, policy, tap } from "./flow"
 import { logger } from "./logging"
 
 const research = pipeline(
@@ -132,7 +135,7 @@ const research = pipeline(
   parallel(
     policy(searchWeb)
       .timeout(5_000)
-      .retry({ maxAttempts: 3 })
+      .retry({ maxAttempts: 3, shouldRetry: isTransientSearchError })
       .fallback(readWebCache)
       .build(),
 
@@ -151,12 +154,24 @@ const research = pipeline(
       count: evidence.length,
     }),
   ),
+
+  evidence => groupBy(evidence, item => item.topic),
 )
+
+function mergeEvidence([web, database]: [Evidence[], Evidence[]]) {
+  // 本场景约定：同一证据 ID 优先采用数据库版本。
+  return uniqBy([...database, ...web], item => item.id)
+}
 ```
 
-这里依次展开查询准备、并发检索、证据整理与事实记录。合并与按需补充共同完成证据整理，
+这里依次展开查询准备、并发检索、证据整理、事实记录与按主题分组。合并与按需补充共同完成证据整理，
 相邻排列；意图转换处留白。网络策略紧邻对应任务，逐行呈现作用域与顺序。
 `branch` 显式表达补充路径；标题 trim 和默认值这类字段计算直接写在所属函数内。
+
+样例中的 `Evidence` 至少有 `id`、`topic` 字段。去重规则与来源优先级由业务确定，`uniqBy` 提供机制；
+最终按主题分组直接使用 `groupBy`，不用为每个工具另建转发函数。
+参见 [uniqBy](https://es-toolkit.dev/reference/array/uniqBy.html) 与
+[groupBy](https://es-toolkit.dev/reference/array/groupBy.html) 的官方说明。
 
 样例约定 `build()` 返回阶段函数：单次尝试超时 5 秒，对约定可恢复错误最多尝试 3 次，
 耗尽后用同一查询读取缓存；取消、权限错误直接传播，缓存失败也传播。
@@ -173,7 +188,6 @@ const searchDatabase = pipeline(
   fetchDatabasePages,
 
   parseDatabaseRecords,
-  deduplicateEvidence,
 )
 ```
 
@@ -310,6 +324,8 @@ function runResearch(topic: string, runId: string) {
 `pipeline`、`parallel`、`branch`、`loop` 分别表达顺序、并发、条件与重复，名称服从项目实际 API。
 节点及其转移成为主要信息时，读取 [Graph Expression](graph-expression.md)，而非按括号数升级 Graph。
 阶段、策略和节点转移的表达选定后，按工具的真实实现核对执行语义。
+通用操作、组合与策略所需机制优先检查标准库、项目已有能力及成熟社区实现，
+以项目实际版本的类型和行为确定复用、适配或自研范围。
 
 重点检查：
 
