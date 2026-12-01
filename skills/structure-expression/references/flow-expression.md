@@ -1,65 +1,103 @@
-# Flow Expression
+# 流程表达
 
-阅读或编写每一级行为时，先判断它是在组织多个业务阶段，还是在完成局部算法或具体操作：
-前者优先用函数组合展开顺序、并发、分支与重复，后者直接实现。进入子流程后继续作同样判断。
-以下片段展示数据衔接、策略和语义留白，业务类型与能力契约沿用项目定义；
-依赖已在组装时绑定，不要求将所有片段拼成同一文件或实现一套框架。
+本篇应用 `structure-expression` 的流程、数据与日志原则。按问题读取：
 
-## 1. 跨阶段复用数据：可变 Context 累积状态
+- [1. 直接传值与参数关系](#1-直接传值与参数关系)
+- [2. 跨阶段数据与并发汇合](#2-跨阶段数据与并发汇合)
+- [3. 策略与业务分支](#3-策略与业务分支)
+- [4. 综合案例与逐层展开](#4-综合案例与逐层展开)
+- [5. 局部控制与阅读边界](#5-局部控制与阅读边界)
+- [6. 日志事实与执行观测](#6-日志事实与执行观测)
+- [7. 落到实际工具](#7-落到实际工具)
 
-当后续阶段需要同时使用证据、分析等多个中间结果时，优先用流程 Context 承载。
-串行阶段原地更新自己负责的字段，再返回同一个对象，而不是反复包装或 `{ ...ctx }` 复制：
+各节沿报告生成展开，Context 一节展示同一业务入口的状态变体；局部发布和 Agent 循环另作控制流示例。
+
+- 研究入口统一为 `research(topic) → EvidenceGroups`，其中 `EvidenceGroups` 是按 topic 分组的证据；查询准备、来源选择与证据合并归研究模块。
+- 报告模块拥有分析和渲染，只绑定外部研究能力；业务调用为 `generateReport(input) → ReportOutput`。
+- 下列 flow API 是表达示意，假设项目已有对应能力，并非本仓库提供的可直接导入实现。`pipeline` 依次等待阶段、传递实际返回值，失败停止后续阶段；类型与 API 按项目实现。
+
+## 1. 直接传值与参数关系
+
+当阶段只需要上一步结果及原始输入时，直接传值。分析与渲染在本例中是报告模块自己的同步业务函数，使用本模块定义或内部导入；本例没有要求外部替换它们：
 
 ```ts
-// 片段中的 search、analyzeEvidence 等外部能力已在组装时绑定。
-async function research(ctx: ReportContext) {
-  ctx.evidence = await search(ctx.queries)
+function createReport({ research }: { research: Research }) {
+  return function generateReport(input: ReportInput) {
+    const report = pipeline(
+      research,
 
-  return ctx
-}
+      evidence => analyzeEvidence(evidence, input.requirements),
+      analysis => renderReport(analysis, input.format),
+    )
 
-async function analyze(ctx: ReportContext) {
-  ctx.analysis = await analyzeEvidence(
-    ctx.evidence,
-    ctx.input.requirements,
-  )
-
-  return ctx
-}
-
-const report = pipeline(
-  prepareQueries,
-  research,
-
-  analyze,
-  render, // 读取证据和分析结果，写入 ctx.output，再返回 ctx。
-)
-
-function generateReport(input: ReportInput) {
-  return report(createReportContext(input))
+    return report(input.topic)
+  }
 }
 ```
 
-此处阶段契约是读取已有字段、写入阶段结果并返回 Context；`pipeline` 仍只传递阶段的实际返回值，
-不能假设返回 `void` 的阶段会自动保留 Context。每次执行创建自己的实例，避免请求间状态串扰。
-`ReportContext`、初始化函数及阶段类型沿用真实业务定义；字段何时可读、由谁写入必须可追踪，
-用类型或明确前置检查保证，不靠全部可选字段和非空断言掩盖错误顺序。
-
-这是一种流程状态表达，不是让所有领域共用一个万能对象，也不改变外部依赖的显式注入方式。
-重试、回退可能看到失败阶段留下的状态，应明确本阶段结果的写入时机及需要重置的字段，不能假设自动回滚。
-
-### 并发先收集，成功汇合后集中写入
-
-以下片段展开一次来源收集行为。分支只读所需输入、返回自己的结果，不直接修改共享 Context：
+组装入口选择外部来源实现，模块自己完成内部组成；下列 `createResearch` 与 `createDatabaseSearch` 在第 4 节展开：
 
 ```ts
-async function collectSources(ctx: ResearchContext) {
-  const [web, database] = await Promise.all([
-    searchWeb(ctx.queries),
-    searchDatabase(ctx.queries),
-  ])
+// 宿主拥有这些外部资源，创建与释放按其真实生命周期处理。
+const searchDatabase = createDatabaseSearch({ database })
+const research = createResearch({ searchWeb, readWebCache, searchDatabase })
+const generateReport = createReport({ research })
 
-  // 两路都成功后，才写入本组结果。
+// 业务调用：提供本次输入，得到报告结果。
+const output = await generateReport({ topic, requirements, format })
+```
+
+- 创建时绑定能力，执行时接收输入；闭包让 requirements 和 format 在使用处可见，空行区分研究与后续处理。
+- 输入与能力签名按项目契约保留必要身份、取消等控制。内部步骤只有确需由外部选择时才成为依赖，不因命名为阶段就全部上交组装。
+
+## 2. 跨阶段数据与并发汇合
+
+如果渲染还需要附带原始证据，可将中间结果保存在本次执行的 Context 中。下面替换第 1 节的报告实现，研究契约与业务调用不变：
+
+```ts
+type ReportContext = {
+  input: ReportInput
+  evidence: EvidenceGroups | null
+  analysis: Analysis | null
+}
+
+function createReport({ research }: { research: Research }) {
+  async function collectEvidence(ctx: ReportContext) {
+    ctx.evidence = await research(ctx.input.topic)
+    return ctx
+  }
+
+  function analyze(ctx: ReportContext) {
+    if (ctx.evidence === null) throw new Error("Evidence is required")
+    ctx.analysis = analyzeEvidence(ctx.evidence, ctx.input.requirements)
+    return ctx
+  }
+
+  function render(ctx: ReportContext): ReportOutput {
+    if (ctx.evidence === null || ctx.analysis === null) throw new Error("Report is incomplete")
+
+    return renderReportWithEvidence(ctx.analysis, ctx.input.format, ctx.evidence)
+  }
+
+  const report = pipeline(collectEvidence, analyze, render)
+
+  return function generateReport(input: ReportInput): Promise<ReportOutput> {
+    return report({ input, evidence: null, analysis: null })
+  }
+}
+```
+
+- 每次执行创建 Context，累积状态的阶段写负责的字段并返回同一对象；返回 void 会中断这种传值。最后的渲染阶段返回业务结果，调用者无需读取 Context。
+- 本例用 null 表示阶段尚未完成，并在读取处检查；项目已有阶段类型时沿用。重试与回退按阶段契约处理残留状态。
+
+研究内部若也需要跨阶段保留来源结果，可把第 4 节的来源收集展开为下列 Context 变体。这段位于研究的组装作用域内，复用已绑定的网络策略与数据库能力：
+
+```ts
+const collect = parallel(searchWebWithPolicy, searchDatabase)
+
+async function collectSources(ctx: ResearchContext) {
+  const [web, database] = await collect(ctx.queries)
+
   ctx.webEvidence = web
   ctx.databaseEvidence = database
 
@@ -67,159 +105,127 @@ async function collectSources(ctx: ResearchContext) {
 }
 ```
 
-任一路失败时，不执行这组字段写入；之前阶段已写入的状态与外部副作用不会因此回滚。
-`Promise.all` 也不会自动取消其他任务。使用 `parallel` 时遵守同一数据约定：先取得汇合结果，
-再显式写入并返回本次 Context，不能把结果数组直接当作 Context 或假定工具会替你合并。
+- 本例 parallel 在全部成功后按声明顺序返回结果，任一路失败时不提交本组字段；结果数组需要显式写回 Context。
+- 在途任务和外部副作用按真实工具契约处理；底层若使用 `Promise.all`，拒绝本身不会取消其他任务或回滚副作用。
 
-### 简单数据流仍可直接衔接
+## 3. 策略与业务分支
 
-下面是独立的直接传值样例，各阶段只需要上一步结果和原始输入，不需要保留全部中间结果。
-假设报告输入包含 `topic`、`requirements`、`format`，研究允许对约定的可恢复错误使用缓存。
-`ReportInput`、`ReportCapabilities` 表示已有业务类型，此处省略类型声明，集中展示阅读结构：
+沿研究模块的网络来源展示单项策略。网络读取和缓存接收相同查询、返回相容证据；业务在策略处明确哪些错误可以回退：
 
 ```ts
-function createReport({
-  prepareQueries,
-  research,
-  readCachedEvidence,
-  analyzeEvidence,
-  renderReport,
-}: ReportCapabilities) {
-  return function generateReport(input: ReportInput) {
-    const flow = pipeline(
-      prepareQueries,
-      // 缓存回退是本流程的策略，不是 research 隐含的行为。
-      withFallback(research, readCachedEvidence),
-
-      evidence => analyzeEvidence(evidence, input.requirements),
-      analysis => renderReport(analysis, input.format),
-    )
-
-    return flow(input.topic)
-  }
-}
+const searchWebWithCache = withFallback(searchWeb, readWebCache, {
+  shouldFallback: isTransientSearchError,
+})
 ```
 
-这个样例同时落实四件事：
+- 本例 isTransientSearchError 只接受约定的暂时性来源错误，不包含取消和权限错误；不匹配的错误及缓存失败继续传播。
+- 多项策略见下一节的平直链；逐次或总体超时、尝试次数与在途操作均依实际契约。
 
-- 创建入口绑定稳定的业务能力，报告依赖完整的 research，不承担其内部来源的组装；行为内部保留完整阶段。
-- 匿名函数与闭包让原始输入的附加参数在使用处可见；需要复用多个中间结果时采用前述 Context 形式。
-- 回退策略在对应阶段可见，策略内部实现继续下沉。
-- 查询准备和研究同属获取证据，连续排列；空行将它们与分析、渲染区分，注释说明缓存策略归属。
+业务路径与字段计算分开阅读：证据不足后补充检索用分支表达阶段关系；
+标题的 `input.title.trim() || defaultTitle` 直接写在所属行为内，不增加流程工具。
 
-这里假设 `pipeline` 类型安全且支持异步：依次等待完成，将结果传给下一阶段，失败则停止并传播。
-`research` 与缓存读取都接收查询并返回相容证据；仅约定的可恢复研究错误触发回退，
-取消、权限失败不在回退范围，缓存失败继续传播。这些是样例契约，不是 API 名称自带的保证。
+## 4. 综合案例与逐层展开
 
-创建函数返回执行函数用于区分依赖绑定与业务调用，不要求每个子流程都采用工厂形式；
-直接参数或现有闭包已经表达清楚时沿用即可。日志的应用配置与单次执行关联见第 4 节。
-
-保持真实签名，在阶段衔接处表达参数关系。组合若需要反复搬运参数或遮住资源边界，
-先检查行为契约，再在相应局部使用清楚的直接实现。策略包装应承担真实执行语义。
-
-## 2. 各层组合阶段，策略与业务路径就地展开
-
-以下独立场景由研究流程内部准备查询，不与上一节接收查询的 `research` 直接互换。
-只对网络检索设置超时、重试和缓存策略；合并后，证据不足则补充一次检索，记录最终证据数量。
-本例假设项目已采用 es-toolkit，并已有下述 flow 能力。业务能力已绑定，logger 来自应用统一日志入口。
-项目 flow 组织阶段与策略，工具库完成通用数据操作；本地导入路径仅为示意：
+- 这里展开第 1 节绑定的研究能力，始终接收主题、返回分组后的证据；内部查询与来源结果不暴露给报告调用方。
+- 示例项目已采用 es-toolkit，已有如下 flow 能力；logger 是应用统一入口，本地导入路径为示意。
+- 网络检索使用逐次超时、可恢复重试及缓存回退，数据库检索沿原契约执行：
 
 ```ts
 import { groupBy, uniqBy } from "es-toolkit"
 import { pipeline, parallel, branch, policy, tap } from "./flow"
 import { logger } from "./logging"
 
-const research = pipeline(
-  prepareQueries,
+function createResearch({ searchWeb, readWebCache, searchDatabase }: ResearchSources): Research {
+  // 首轮与补充检索复用同一网络策略，条件由研究模块决定。
+  const searchWebWithPolicy = policy(searchWeb)
+    .timeout(5_000)
+    .retry({ maxAttempts: 3, shouldRetry: isTransientSearchError })
+    .fallback(readWebCache, { shouldFallback: isTransientSearchError })
+    .build()
 
-  parallel(
-    policy(searchWeb)
-      .timeout(5_000)
-      .retry({ maxAttempts: 3, shouldRetry: isTransientSearchError })
-      .fallback(readWebCache)
-      .build(),
+  return function research(topic: string) {
+    const run = pipeline(
+      prepareQueries,
 
-    searchDatabase,
-  ),
+      parallel(searchWebWithPolicy, searchDatabase),
+      mergeEvidence,
+      branch(needsMoreEvidence, {
+        then: evidence => supplementEvidence(topic, evidence, searchWebWithPolicy),
+        else: evidence => evidence,
+      }),
 
-  mergeEvidence,
-  branch(needsMoreEvidence, {
-    then: supplementEvidence,
-    else: evidence => evidence,
-  }),
+      tap(evidence => logger.info({
+        event: "research.evidence_collected",
+        count: evidence.length,
+      })),
 
-  tap(evidence =>
-    logger.info({
-      event: "research.completed",
-      count: evidence.length,
-    }),
-  ),
+      evidence => groupBy(evidence, item => item.topic),
+    )
 
-  evidence => groupBy(evidence, item => item.topic),
-)
+    return run(topic)
+  }
+}
 
 function mergeEvidence([web, database]: [Evidence[], Evidence[]]) {
-  // 本场景约定：同一证据 ID 优先采用数据库版本。
+  // 本场景同一证据 ID 优先采用数据库版本。
   return uniqBy([...database, ...web], item => item.id)
+}
+
+function supplementEvidence(topic: string, evidence: Evidence[], search: Search) {
+  const supplement = pipeline(
+    (topic: string) => buildSupplementQueries(topic, evidence),
+    search,
+
+    // 已选中的证据保持优先级，补充检索只增加尚未出现的 ID。
+    extra => uniqBy([...evidence, ...extra], item => item.id),
+  )
+
+  return supplement(topic)
 }
 ```
 
-这里依次展开查询准备、并发检索、证据整理、事实记录与按主题分组。合并与按需补充共同完成证据整理，
-相邻排列；意图转换处留白。网络策略紧邻对应任务，逐行呈现作用域与顺序。
-`branch` 显式表达补充路径；标题 trim 和默认值这类字段计算直接写在所属函数内。
+`Evidence` 至少包含 id、topic。这里用工具函数收拢通用算法，让业务规则直接可见：
 
-样例中的 `Evidence` 至少有 `id`、`topic` 字段。去重规则与来源优先级由业务确定，`uniqBy` 提供机制；
-最终按主题分组直接使用 `groupBy`，不用为每个工具另建转发函数。
-参见 [uniqBy](https://es-toolkit.dev/reference/array/uniqBy.html) 与
-[groupBy](https://es-toolkit.dev/reference/array/groupBy.html) 的官方说明。
+- [uniqBy](https://es-toolkit.dev/reference/array/uniqBy.html) 表达按 ID 去重，省去手工维护已见集合与结果数组；它保留首项，因此数据库证据排在前面是业务优先级，替换时必须保留。
+- [groupBy](https://es-toolkit.dev/reference/array/groupBy.html) 表达按 topic 分组，省去手工创建分组容器和逐项追加；分组字段仍由业务决定。
+- `mergeEvidence` 保留领域名称和来源优先级，有独立含义；直接分组可就地调用工具，无需再包一层同义函数。具体工具依项目已有能力、版本和契约选择。
 
-样例约定 `build()` 返回阶段函数：单次尝试超时 5 秒，对约定可恢复错误最多尝试 3 次，
-耗尽后用同一查询读取缓存；取消、权限错误直接传播，缓存失败也传播。
-数值只属于此假设场景，不能套用到其他业务。核对超时是否中止在途任务，不能把 Promise 拒绝视为资源已清理。
+此样例的执行前提：
 
-两路检索接收相同查询；`mergeEvidence` 接收按来源对应的汇合结果，不依赖隐式共享状态。
-`branch` 根据合并证据只执行选中的一个分支，两路都返回相容的证据类型，失败向外传播。
+- 两路检索接收同一查询，独立执行；汇合结果按来源对应给 mergeEvidence。
+- build 返回阶段函数；网络单次尝试超时 5 秒，匹配的暂时性错误最多尝试 3 次，耗尽后用同一查询读缓存。
+  取消、权限及缓存失败向外传播。超时是否中止在途任务须核对，不把 Promise 拒绝当作资源已清理。
+- branch 只执行所选路径；补充查询使用原始主题和已有证据，新增结果遵守同一去重规则。一次补充不会隐式循环。
+- tap 等待回调并保留原值，只记录已收集的证据事实；后续仍需分组。完整研究的成功、失败与耗时由第 6 节的边界观测负责。
 
-进入 `searchDatabase` 后，继续用组合展开获取与处理两个区段：
+继续进入数据库子流程：
 
 ```ts
-const searchDatabase = pipeline(
-  buildDatabaseQuery,
-  fetchDatabasePages,
+function createDatabaseSearch({ database }: { database: DatabaseClient }) {
+  return pipeline(
+    buildDatabaseQuery,
+    query => fetchDatabasePages(database, query),
 
-  parseDatabaseRecords,
-)
+    parseDatabaseRecords,
+  )
+}
 ```
 
-继续进入 `fetchDatabasePages`，检查游标推进、退出条件与资源释放，用局部循环直接实现。
-若分页中还混有鉴权、业务补全或持久化等完整阶段，先明确它们的执行边界，再按实际关系组合。
-这条阅读路径在具体操作处结束，不能停在 `research` 或 `searchDatabase` 的名称上；
-行为命名、文件拆分和是否需要组合分别判断。
+- 数据库模块绑定客户端，自己拥有查询构造、分页和解析。进入 fetchDatabasePages 后用局部循环处理游标、退出与释放；若包含鉴权、补全等业务阶段，继续展开到具体操作。
+- 命名子流程与拆文件分别按阅读价值判断。
 
-并发之前确认任务确实独立、共享输入是否保持只读，以及外部副作用是否冲突。
-本节采用返回值汇合；若衔接可变 Context，遵循第一节的集中写入方式。
-明确结果如何对应任务、何时汇合、并发数量，以及失败后其他任务是继续、等待还是取消。
-`Promise.all` 拒绝后不会自动取消其他任务；`parallel` 也不能仅凭名字推断有取消或限流能力。
+## 5. 局部控制与阅读边界
 
-## 3. 当前阅读单元不出现第三层嵌套
+综合案例的 pipeline 是第一层，parallel 与 branch 是第二层。把数据库流程内联会出现第三层，因此提取为完整的 searchDatabase，父层引用。
+匿名函数中的控制仍计层，平直策略链和配置不额外计层。
 
-局部组合与控制最多嵌套两层，复杂度沿完整行为展开：
-
-- `pipeline` 是第一层，内部并列的 `parallel`、`branch` 是第二层。
-- 平直的策略链与 `{ maxAttempts: 3 }` 等参数配置不是新增控制层；函数定义本身也不计入。
-- 匿名函数不豁免内部控制流：其中继续出现的 `if / for` 或组合结构仍要计层。
-- 若写成 `pipeline → parallel → pipeline`，把内层完整检索行为命名为子流程，父层引用它；
-  深入子流程后仍遵守当前阅读单元的边界。不要仅为了计数创建无语义转发或把嵌套藏在配置里。
-
-这个限制针对局部理解负担，不是全系统只能有两层目录或调用。
-普通控制流同样避免多层 `if / for` 交织，用卫语句排除例外，用完整子行为承接内层工作：
+普通控制流同样按完整行为组织。下面整理既有发布函数的深层筛选，保留逐份发布顺序与已清楚的单份执行链路：
 
 ```ts
 async function publishReadyReports(reports) {
   for (const report of reports) {
     if (!report.ready) continue
 
-    // 必须逐份等待提交，保持既有发布顺序。
     await publishReport(report)
   }
 }
@@ -232,108 +238,50 @@ async function publishReport(report) {
 }
 ```
 
-集合遍历与单份报告的完整行为分别可读。浅层卫语句不等于多层控制树；
-展平时保留校验顺序、副作用与清理，特别注意 `return`、`continue`、`break` 的作用范围。
+这是已就地可读的既有链路；展平保持逐份发布、判断与副作用顺序，以及 return、continue、break 的作用范围。
 
-同样，Agent 循环可将一次推理及结果处理命名为 `agentIteration`，父层只表达重复与退出：
+Agent 的重复可将完整的一次迭代作为阅读单元：
 
 ```ts
-const agentExecution = loop(
-  agentIteration,
-  { until: completed },
-)
+const agentExecution = loop(agentIteration, { until: completed })
 ```
 
-深入 `agentIteration` 后仍应看清推理、工具调用或完成判断。
-循环必须有真实的状态推进、完成条件与适用的终止保护，不能靠命名隐藏控制复杂度。
-业务层级可以继续展开，不把避免嵌套变成目录或调用链的固定层数限制。
+agentIteration 内继续展开推理、工具调用、状态推进与完成判断，完整调用链可以多级展开。
 
-## 4. 日志：统一能力、作用域上下文与业务事实
+## 6. 日志事实与执行观测
 
-日志参与架构设计，先明确要回答的业务或排障问题，再选择产生位置与交付语义：
+根据记录用途选择归属；需要哪些记录从业务或排障问题出发确定。
 
-| 内容 | 归属与表达 |
+| 内容 | 放置位置 |
 | --- | --- |
-| 格式、级别、输出后端 | 应用或运行时统一配置，模块使用统一日志入口 |
-| 事件含义、数量与决策依据 | 业务行为直接记录，或用 tap 观察中间值 |
-| 耗时、执行状态与失败 | 有价值的操作边界，复用观察包装、执行钩子或 Span |
-| requestId、runId 与分支字段 | 执行入口建立作用域，内部读取当前上下文，并发扩展保持隔离 |
-| 必须持久化的操作记录 | 业务步骤或事务，明确失败与交付保证 |
-| 随计算返回的解释 | 计算结果，需要组合累积时可使用 Writer |
+| 格式、级别、输出后端 | 应用或运行时日志配置 |
+| 数量、事件含义与决策依据 | 产生事实的业务行为，或观察中间值的 tap |
+| 耗时、执行状态与失败 | 有价值的操作边界，复用观察包装、钩子或 Span |
+| runId、requestId、分支标签 | 运行入口建立作用域，记录时读取，分支独立扩展 |
+| 必须持久化的操作记录 | 业务步骤或事务，承担交付与恢复契约 |
+| 返回给用户的计算说明 | 计算结果，需要组合累积时可用 Writer |
 
-### 应用共享日志入口，执行作用域隔离关联字段
-
-应用级 logger 可以共享，不需要作为每个业务函数的参数。
-单次执行字段保存在异步或 Fiber 作用域中，日志入口在调用时读取；
-应用共享配置与请求隔离是两种生命周期，不能把当前 requestId 写入共享 logger 的可变字段。
-已有上下文机制时直接复用；跨进程或消息边界需要显式传递关联信息并在接收端建立作用域。
-
-沿用第 2 节的研究行为，边界观测在组装时绑定，本次关联在执行入口建立：
+沿用第 1 节的组装：为研究能力绑定观测，在报告请求入口建立关联；内部 logger 读取本次作用域：
 
 ```ts
 import { observe, withLogContext } from "./logging"
 
 const observedResearch = observe("research", research)
+const generateReport = createReport({ research: observedResearch })
 
-function runResearch(topic: string, runId: string) {
-  return withLogContext({ runId }, () => observedResearch(topic))
+function runReport(input: ReportInput, runId: string) {
+  return withLogContext({ runId }, () => generateReport(input))
 }
 ```
 
-`observe`、`withLogContext` 表示项目的观测与作用域能力，不要求引入这些名称的框架。
-本例约定后者在回调及其异步调用链内提供关联字段，返回回调结果，并与其他执行隔离；
-`observe` 与业务中的 logger 使用同一上下文。日志入口在每次记录时读取当前作用域，
-不在流程组装时捕获某个请求的 logger，因此同一流程可以并发复用。
+- 本例 withLogContext 返回回调结果并隔离异步执行的关联字段，observe 与 logger 读取该作用域；组装只共享配置。
+- 分支独立扩展标签，跨进程或消息边界显式传递关联信息。库需不同后端时可在边界注入；没有隔离作用域时可显式传递。
 
-并发分支需要来源等附加字段时各自扩展作用域，不修改共享标签对象；
-业务 Context 继续保存业务中间结果，不承担日志服务和关联字段的逐层传递。
-可复用库、独立运行实例或宿主要求不同日志实现时，可通过模块边界注入；
-缺少作用域能力且显式传递更清楚时也可采用该方式，不机械禁止注入或为此重建流程。
+- tap 只观察成功值；完整耗时、失败与取消由执行边界观测，保留原结果或错误。策略外记录最终结果，策略内观察单次尝试；最终报告边界完整记录错误。
+- 本例诊断失败由日志适配层处理，不覆盖业务结果；排队不等于可靠送达，缓冲与刷新依后端契约。
+- 审批及审计交给事务或跨系统交付机制，计算解释随结果返回。
 
-### tap 记录事实，边界观测记录执行
+## 7. 落到实际工具
 
-第 2 节的 tap 等待日志回调完成、忽略其返回值，再传递原 evidence，回调不修改业务数据。
-它观察成功值，不能代替失败、取消和完整耗时观测；直接调用 logger 仍是副作用，
-采用 IO／Effect 模型时由对应运行时执行，函数组合本身不保证纯函数。
-
-边界观测从实际调用开始覆盖异步生命周期，记录最终状态与耗时，返回原结果或传播原错误。
-支持取消的项目需保留其独立语义。tap 和观察包装不自动隔离日志失败：
-普通诊断输出由日志适配层确定失败策略，本例约定其失败不覆盖业务结果。
-异步缓冲、刷新和退出处理按后端契约决定，排队不等于可靠送达。
-
-策略外的观测记录重试与回退后的最终结果；单次尝试在策略内部观测。
-重试、回退事实由策略执行处记录，携带阶段与 attempt 等信息，业务提供错误分类。
-第一次尝试失败而第二次成功，应能区分尝试失败与阶段成功，耗时范围与边界一致。
-同一错误由负责最终报告的边界完整记录，内部只补充有价值的事实，避免层层重复堆栈。
-
-### 可靠记录与计算说明
-
-审批及审计必须一起保存时，使用 validateApproval → persistApprovalWithAudit 等显式业务流程，
-由持久化行为承担事务保证；跨系统记录按实际交付与恢复契约设计。
-普通诊断日志、tap 和 Writer 都不能代替这些保证。
-返回给用户的规则解释可以随计算结果返回，需要组合累积时再采用 Writer，
-无需把运行日志全部累积到业务返回值里。
-
-这些选择可参考 [Effect 的日志作用域](https://effect.website/docs/v4/observability/logging)、
-[Node.js 的异步上下文日志示例](https://nodejs.org/api/async_context.html#class-asynclocalstorage) 与
-[log4cats 的能力注入](https://typelevel.org/log4cats/#logging-using-capabilities)。按项目运行模型选择，
-不从某个社区实现推导出所有模块必须使用同一种接入方式。
-
-## 5. 选择工具并核对执行契约
-
-`pipeline`、`parallel`、`branch`、`loop` 分别表达顺序、并发、条件与重复，名称服从项目实际 API。
-节点及其转移成为主要信息时，读取 [Graph Expression](graph-expression.md)，而非按括号数升级 Graph。
-阶段、策略和节点转移的表达选定后，按工具的真实实现核对执行语义。
-通用操作、组合与策略所需机制优先检查标准库、项目已有能力及成熟社区实现，
-以项目实际版本的类型和行为确定复用、适配或自研范围。
-
-重点检查：
-
-- 输入输出类型、异步完成值与跨阶段依赖，Context 的字段读写前提及每次执行的隔离；
-- 分支返回、循环状态和退出，策略作用于单次尝试还是整个操作、组合顺序及失败传播；
-- 并发汇合、在途任务处理、超时、取消、重试与补偿；
-- 副作用顺序、事务、资源所有权与清理；
-- tap 的异步等待与保留值、日志上下文传播与并发隔离、记录失败策略和可靠交付要求。
-
-保留闭包捕获值的生命周期与可变性约束，不用类型断言或无语义适配掩盖不兼容。
-移出原有策略须保持行为；新增回退、改变重试或将顺序改为并行属于行为变化。
+- 复用或替换工具时，核对本次涉及的传值、异步等待、策略作用域、错误、在途任务和清理语义，以及闭包生命周期。
+- 新增回退、改变重试或并行属于行为变更；节点转移成为主要信息时参考 [图与状态转移](graph-expression.md)。

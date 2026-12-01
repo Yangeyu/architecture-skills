@@ -1,35 +1,20 @@
 # Architecture Skills
 
-面向阅读、修改、评估与人机协作的三个 Skill：同仓维护，按需加载，协同演进。
+面向工程设计、代码表达和架构评审的三个 Skill。同仓维护，按任务选择入口，参考资料按需读取。
 
-| Skill | 职责 | 典型场景 |
+## 选择入口
+
+| 当前任务 | 使用 Skill | 交付重点 |
 | --- | --- | --- |
-| [architecture-co-design](skills/architecture-co-design/SKILL.md) | 从核心需求形成职责、协作、执行与副作用边界，用样本和变化收敛方案 | 新功能设计、模块归属、日志与执行边界、扩展方向、修改牵连 |
-| [structure-expression](skills/structure-expression/SKILL.md) | 将设计落实为可阅读、维护和扩展的目录、组装与行为 | 成员集合、各层函数组合、数据与日志、语义留白、Graph 转移 |
-| [architecture-review](skills/architecture-review/SKILL.md) | 依据现有偏好与项目约定评估实现，以真实链路、反证和变化推演形成结论，默认只读 | 架构体检、偏好匹配、模块边界、隔离解耦、变更影响 |
+| 需求或职责边界未明确，需要比较取舍 | [architecture-co-design](skills/architecture-co-design/SKILL.md) | 推荐分工、调用与组装样本及决策依据 |
+| 已有目标，需要设计、实现或整理表达 | [structure-expression](skills/structure-expression/SKILL.md) | 职责清楚、调用方便的完整实现，以及实际验证 |
+| 判断现有设计或变更是否值得调整 | [architecture-review](skills/architecture-review/SKILL.md) | 相关视角与覆盖范围、有证据的发现、变更归因和处置建议，默认只读 |
 
-## 配合方式
+`structure-expression` 维护共同原则与表达偏好；共创形成方案，评估检验证据，实施落实到代码和调用方式。
+组合使用时沿用已有调查与决策。配套 Skill 缺失时说明依据缺口，按明确要求和项目契约继续。
 
-- 需求、职责或边界尚未明确：共创负责收敛，结构 Skill 提供设计依据。
-- 已确认方案并开始实现：结构 Skill 指导表达，不重复启动完整架构讨论。
-- 局部可读性调整：可以单独使用结构 Skill。
-- 发现需要改变职责或扩大范围：只重新讨论受影响的决策。
-
-共同使用时，复用同一份调查、设计样本与阅读/变更推演，不重复执行两套完整流程。结构偏好不自动推翻已确认方案，也不替代实际项目约束。
-
-共创和结构表达可独立使用。评估 Skill 复用它们的设计依据，不复制偏好规则、不充当管理层；配套 Skill 不可用时，明确个人偏好覆盖缺口，仍可依据用户提供的原则与项目约定评审。`references/` 根据各自 `SKILL.md` 的条件加载，不默认一次读完。
-
-评估先交付证据与最小调整方向，不自动改代码或写报告。只有需要协商职责或关键取舍时才衔接共创，授权实施后使用结构表达；已有调查与推演不重复执行。实际风险、偏好偏离、可选改善和待核实项分别报告，不用总分掩盖差异。
-
-新建功能从一条完整场景建立结构，改进现有功能时将新增能力融入合理的职责与契约，按实际问题调整边界。
-各层优先用函数组合表达逻辑关系，用空行组织语义区段，以完整行为逐层展开；
-局部算法、资源和异常边界使用清楚的直接实现。日志同时参与架构设计和流程表达，
-区分业务事实、执行观测、上下文与可靠记录；应用统一日志入口与执行作用域配合，按需求复用已有能力。
-多步骤实施用 TODO 跟踪实际进展，验证聚焦真实行为与重要风险。
-
-工具选用原则见 [结构表达](skills/structure-expression/SKILL.md)：简单操作直接表达，通用能力优先复用成熟实现，
-具体库由项目约定、实际依赖与行为契约决定。示例展示字段映射、工具库和流程组合的协作。
-本仓库不提供强制 Pipeline DSL 或 Workflow Runtime；具体组合 API 沿用项目契约，不因示例而引入执行框架。
+工具选型属于使用这些 Skill 的项目。参考案例中的第三方库、流程 API 和业务前提用于说明设计，
+本仓库不提供执行框架，也不要求项目安装某个包。
 
 ## 目录
 
@@ -50,14 +35,20 @@ skills/
 └── architecture-review/
     ├── SKILL.md
     └── references/review-report.md
-scripts/check.py                # 无第三方依赖的基础文档检查
-tests/evaluation.md             # 手动行为验证场景，不是自动通过的测试
-tests/architecture-review.md    # 评估分类与防误报的行为验证场景
+scripts/check.py                 # 无第三方依赖的基础文档检查
+tests/
+├── evaluation.md                # 手动行为验证场景，不是自动通过的测试
+├── architecture-review.md       # 评估分类、防误报与自主发现的验证场景
+└── fixtures/report-preview/     # 无外部依赖的合成源码样本
+    ├── contract.md
+    ├── app.mjs
+    ├── documents.mjs
+    └── preview.mjs
 ```
 
 ## 安装到本地 skills 目录
 
-推荐克隆仓库，再将需要的 Skill 目录分别链接到 `~/.agents/skills/`；完整使用个人偏好评估时安装三个。仓库是唯一维护源，安装目录只负责加载。
+推荐克隆仓库，再将需要的 Skill 目录分别链接到 `~/.agents/skills/`；共创和评审使用 structure-expression 提供共同原则，建议一并安装。仓库是唯一维护源，安装目录只负责加载。
 
 ```sh
 gh repo clone Yangeyu/architecture-skills
@@ -65,7 +56,10 @@ cd architecture-skills
 python3 scripts/check.py
 ```
 
-以下命令适用于 macOS / Linux 的首次完整安装，要求三个目标名称尚未安装。它会先检查冲突，不覆盖已有目录或链接。已有安装只补充缺少的名称即可（修改下面两处循环的名称列表）；需要替换的安装应先备份到 `~/.agents/skills/` 之外，再执行。
+以下命令适用于 macOS / Linux 的首次完整安装，要求三个目标名称尚未安装。
+
+- 它会先检查冲突，不覆盖已有目录或链接。
+- 已有安装只补充缺少的名称即可（修改下面两处循环的名称列表）；需要替换的安装应先备份到 `~/.agents/skills/` 之外，再执行。
 
 ```sh
 (
@@ -96,10 +90,10 @@ python3 scripts/check.py
 
 - 手动入口：`/architecture-co-design`、`/structure-expression`、`/architecture-review`（客户端支持斜杠调用时）。
 - 三个 Skill 当前的 frontmatter 都允许自动调用，并保留手动入口。
-- 评估示例：`/architecture-review 检查 commands 的职责、依赖与新增成员的修改范围，按我的结构偏好评估，只报告不修改。`
+- 评估示例：`/architecture-review 检查 commands 的职责分工、业务调用负担与新增成员的修改范围，只报告不修改。`
 - 变更示例：`/architecture-review 评估当前未提交改动及必要调用方，区分新增风险、偏好偏离和原有问题。`
 - 本机 Harness 使用 `SKILL.md` 的 `disable-model-invocation` 与 `user-invocable` 字段。
-- `architecture-co-design/agents/openai.yaml` 是迁移前已有的 Codex 配置，原样保留；它不能替代 Harness 的 frontmatter 配置。
+- `architecture-co-design/agents/openai.yaml` 提供该 Skill 的 Codex 调用策略；Harness 使用上述 frontmatter 字段，各客户端按自身规则加载。
 
 ### 更新与卸载
 
@@ -116,17 +110,24 @@ python3 scripts/check.py
 
 ## 维护与验证
 
-1. 只在 `skills/` 下维护 Skill 正文、参考文档和客户端配置。
-2. 原则与默认取向的实质改变应单独说明理由，不借精简悄悄弱化设计主张。
-3. 跨 Skill 的修改同时检查协作边界，避免重复询问、重复推演或结构偏好越权。
-4. 运行 `python3 scripts/check.py`，检查必要元信息、Markdown 链接、代码块闭合与异常控制字符。
-5. 根据变更选择 [行为验证场景](tests/evaluation.md)，记录观察结果；基础文档检查不代表 LLM 行为已经验证。
-6. 使用 Git commit 记录改动及理由。稳定版本再使用 tag，不把初次迁移视为已验证的稳定发布。
+维护目标是让信息更聚焦、指导更准确，保留有效偏好与契约。
 
-`check.py` 是针对本仓库格式的轻量检查，不是通用 YAML 解析器、完整 Markdown 校验器或客户端兼容性测试。
+- 主文件承载目标、方法和必要约束，参考案例展示前提、写法与取舍。
+- 按内容关系组织：独立要求分点，顺序操作编号，对照关系用表格；场景与因果解释保留连贯段落，案例前提就近说明。
+- 依据实际行为删除干扰、合并重复和修正歧义；原则变更说明理由并同步引用者。
+- 项目特有选择留在项目，多步骤工作保留 TODO 跟踪。
 
-## 仓库范围与许可
+在仓库中运行：
 
-初始迁移按私有仓库管理，保留现有 Skill 内容，不附带自动更新器、发布平台或运行时框架。
+```sh
+python3 scripts/check.py
+git diff --check
+```
 
-尚未选择开源许可证；公开发布或授权再分发前，应先由维护者明确许可范围，再添加对应 `LICENSE`。
+- `check.py` 无第三方依赖，检查本仓库约定的元信息、本地链接、代码块和异常控制字符；它不是通用 YAML 校验器、客户端兼容测试或模型行为验证。
+- 按修改影响选取 [行为验证场景](tests/evaluation.md)，独立试用并比较调整前后的判断、遗漏和无效步骤；记录范围与限制，篇幅变化仅作辅助信息。
+- 用 Git commit 保存可 review 的版本；发布或推送按明确授权进行。
+
+## 许可
+
+尚未选择开源许可证；公开发布或授权再分发前，由维护者明确许可范围并添加对应 `LICENSE`。
